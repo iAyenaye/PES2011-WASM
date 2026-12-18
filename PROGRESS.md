@@ -124,3 +124,24 @@ python3 constructor/instruction_check.py /path/PES2011.s3e --cfg constructor/pos
 ```
 
 **Next:** map `libpes2011.so` into the Wasm memory model so the real allocator body (71 instructions in `0x1040fe8..0x1041082`) can be lifted and covered by this test, then continue past `s3eReallocBase` (`0x4a000054`, reached after two `malloc` calls in the ARM reference trace with only `malloc` hooked).
+
+## 2026-12-18: opt-in lift of the Airplay allocator's seeded-arena path
+
+**Verified**
+- The local build statically decodes the pinned `libpes2011.so` region `0x01040fe8..0x01041082` (71 Thumb instructions), uses the existing Wasm lowerer, and maps the library at guest `0x01000000` to Wasm offset `0x260000`. The resulting module has zero imports. Capstone, Wasmtime and the Unicorn reference are offline build/test tools, not part of the port's runtime.
+- `instruction_check.py` on the generated allocator config (plus its built-in synthetic cases): 258 distinct forms, 16,576 randomized executions, zero failures or unsupported forms. This check excludes control flow (10 allocator instructions); it does not replace the end-to-end check.
+- `check_real_malloc.py` ran ten consecutive sizes (`0xa00`, `0x10`, `0x90`, `0x2c`, `0x18`, `8`, `0`, `1`, `3`, `4`) in one seeded arena and matched the original ARM CPU/VFP state, stack, heap and library after each call. An oversized request trapped at an unlifted exit.
+- The default prototype rebuilt byte-for-byte against Claude's baseline. Both startup differential suites passed 128/128, both `check_first_malloc.py` modes passed, Node startup and heap smoke passed, and both existing instruction configs passed. Both sets of WAT/Wasm checksums verified.
+
+**Reproduce** (use local copies of the pinned originals; allocator build artifacts contain original library bytes and must not be committed):
+
+```sh
+python -m pip install -r constructor/requirements-test.txt
+python constructor/build.py "$S3E" --out /tmp/pes-startup
+python constructor/real_malloc.py "$LIBPES" /tmp/pes-startup/pes2011-startup.wat /tmp/pes-allocator
+(cd /tmp/pes-allocator && sha256sum -c SHA256SUMS.txt)
+python constructor/instruction_check.py "$S3E" --runtime "$LIBPES" --cfg /tmp/pes-allocator/allocator_cfg.json
+python constructor/check_real_malloc.py "$S3E" "$LIBPES" /tmp/pes-allocator/allocator.wasm
+```
+
+**Not verified / next:** This is a standalone allocator harness; game startup still uses the old checkpoint path. The library mapping is for one pinned ELF and only resolves `R_ARM_RELATIVE`, not general Android dynamic linking. The rest of malloc, realloc, free, and platform services are not translated here. Wire the tested malloc body into startup and check both real calls in one arena before attempting to pass `s3eReallocBase` (`0x4a000054`). The bounded static decoder is not a general ARM/Thumb function lifter. No browser/gameplay claim.

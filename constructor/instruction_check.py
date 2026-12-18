@@ -23,11 +23,11 @@ from unicorn import arm_const as arm
 
 from lift_constructor import HELPERS, control, lower
 from reference_image import BASE, STACK, load_image
+from runtime_map import LIB, LIB_SPAN, LIB_WASM, load_runtime, with_runtime_map
 
 HERE = Path(__file__).resolve().parent
 STATE, VFP = 0x250000, 0x250080
 STACK_WASM = 0x230000
-LIB, LIB_SPAN, LIB_WASM = 0x01000000, 0x78000, 0x260000
 REGS = [getattr(arm, f'UC_ARM_REG_R{i}') for i in range(13)] + [arm.UC_ARM_REG_SP, arm.UC_ARM_REG_LR]
 SREGS = [getattr(arm, f'UC_ARM_REG_S{i}') for i in range(32)]
 EDGE = [0, 1, 2, 3, 4, 7, 8, 0xff, 0x100, 0x7fffffff, 0x80000000, 0x80000001, 0xfffffffe, 0xffffffff, 0x40000000, 0xc0000000]
@@ -49,7 +49,7 @@ def lower_one(ins):
     return lower(*ins, no_branch, no_branch)
 
 
-def build(instrs):
+def build(instrs, *, map_runtime=False):
     """Returns (wasm bytes, {index: instruction}, {instruction: error}) for lowerable instructions."""
     funcs, ok, bad = [], {}, {}
     for ins in instrs:
@@ -62,7 +62,10 @@ def build(instrs):
         ok[n] = ins
         funcs.append(f' (func (export "i{n}") (local $block i32) (local $x i32) (local $target i32)\n'
                      + '\n'.join('  ' + s for s in body) + '\n )')
-    text = '\n'.join([test_module_text(), HELPERS, *funcs, ')'])
+    prefix = test_module_text()
+    if map_runtime:
+        prefix = with_runtime_map(prefix)
+    text = '\n'.join([prefix, HELPERS, *funcs, ')'])
     return bytes(w.wat2wasm(text)), ok, bad
 
 
@@ -140,10 +143,12 @@ def run(s3e, runtime, cfg_instructions, cases, seed):
     instrs = [tuple(i) for i in cfg_instructions]
     synth = synthetic()
     instrs += [i for i, _ in synth]
-    # lib code needs the Wasm lib mapping (not part of the original slice); skip it explicitly.
-    skipped_lib = [i for i in instrs if LIB <= i[0] < LIB + LIB_SPAN]
-    straight = [i for i in instrs if not (LIB <= i[0] < LIB + LIB_SPAN) and not control(i[3], i[4])]
-    wasm, ok, bad = build(straight)
+    library = [i for i in instrs if LIB <= i[0] < LIB + LIB_SPAN]
+    if library and runtime is None:
+        raise ValueError('library instructions require --runtime libpes2011.so')
+    lib_image = load_runtime(runtime) if runtime is not None else None
+    straight = [i for i in instrs if not control(i[3], i[4])]
+    wasm, ok, bad = build(straight, map_runtime=lib_image is not None)
     engine = w.Engine()
     module = w.Module(engine, wasm)
     assert not module.imports
@@ -154,6 +159,10 @@ def run(s3e, runtime, cfg_instructions, cases, seed):
     uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     uc.mem_map(BASE, 0x230000)
     uc.mem_write(BASE, image)
+    if lib_image is not None:
+        memory.write(store, lib_image, LIB_WASM)
+        uc.mem_map(LIB, LIB_SPAN)
+        uc.mem_write(LIB, lib_image)
     uc.mem_map(STACK, 0x20000)
     uc.mem_map(SCRATCH, 0x10000)
     for (ins, code) in synth:
@@ -209,7 +218,7 @@ def run(s3e, runtime, cfg_instructions, cases, seed):
                     entry[2] = dict(addr=hex(a), regs_in=[hex(x) for x in regs], cpsr_in=hex(cpsr), problems=problems[:6])
             else:
                 entry[0] += 1
-    return results, bad, skipped_lib, [i for i in instrs if control(i[3], i[4])]
+    return results, bad, len(library), [i for i in instrs if control(i[3], i[4])]
 
 
 def main():
@@ -222,12 +231,12 @@ def main():
     p.add_argument('--json', type=Path, help='write the full result as JSON')
     a = p.parse_args()
     cfg = json.loads(a.cfg.read_text())
-    results, bad, skipped_lib, controls = run(a.s3e, a.runtime, cfg['instructions'], a.cases, a.seed)
+    results, bad, library_count, controls = run(a.s3e, a.runtime, cfg['instructions'], a.cases, a.seed)
     failed = {k: v for k, v in results.items() if v[1]}
     total = sum(v[0] + v[1] for v in results.values())
     print(f'{len(results)} distinct instruction forms, {total} randomized executions; '
           f'{len(failed)} forms FAIL; {len(bad)} unsupported forms; {len(controls)} control-flow instructions not covered here; '
-          f'{len(skipped_lib)} library instructions skipped')
+          f'{library_count} library instructions supplied (including control flow)')
     for k, (ok_, bad_, first) in sorted(failed.items()):
         print(f'FAIL {k}: {bad_}/{ok_ + bad_}  e.g. {json.dumps(first)}')
     for ins, e in bad.items():

@@ -5,7 +5,6 @@ for local R_ARM_RELATIVE references; reaching any other foreign call fails close
 """
 import argparse
 from collections import defaultdict
-from hashlib import sha256
 import json
 from pathlib import Path
 import struct
@@ -14,9 +13,8 @@ from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ
 from unicorn.arm_const import UC_ARM_REG_C1_C0_2, UC_ARM_REG_FPEXC, UC_ARM_REG_CPSR, UC_ARM_REG_PC, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1
 from reference_image import BASE, STACK, ENTRY, FIRST, MALLOC, load_image
 
-LIB = 0x01000000
-LIB_SPAN = 0x78000
-LIB_WASM = 0x260000
+from runtime_map import LIB, LIB_SPAN, LIB_WASM, load_runtime
+
 LIB_GLOBALS = 0x75b84
 HEAP = 0x09000000
 HEAP_SPAN = 0x100000
@@ -30,18 +28,6 @@ def u32(buf, off=0):
 
 def words(*xs):
     return struct.pack('<'+'I'*len(xs), *(x & 0xffffffff for x in xs))
-
-def load_runtime(path):
-    elf=path.read_bytes()
-    if sha256(elf).hexdigest()!='f1be49552dab203e6266d35aad4a9189be489d551ae9a79111b7262c57fc12e3':
-        raise ValueError('unexpected libpes2011.so revision')
-    image=bytearray(LIB_SPAN)
-    image[:0x6729c]=elf[:0x6729c]
-    image[0x6f29c:0x6f5b4]=elf[0x6729c:0x675b4]
-    for offset,info in struct.iter_unpack('<II',elf[0x1fe0:0x9af0]):
-        if info==23: # R_ARM_RELATIVE
-            struct.pack_into('<I',image,offset,LIB+u32(image,offset))
-    return bytes(image)
 
 def seed_arena(uc):
     uc.mem_write(LIB+LIB_GLOBALS+0x14,words(ARENA))

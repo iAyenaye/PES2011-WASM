@@ -107,15 +107,16 @@ def lower(a,t,w,m,args,goto,indirect):
  if control(m,args) and cond:out.append(goto(a+w))
  return out
 
-def lift(old, image, cfg, *, entry=ENTRY, phase=2, export="run_constructor", include_helpers=True):
+def lift(old, image, cfg, *, entry=ENTRY, phase=2, export="run_constructor", include_helpers=True, end=END, next_phase=None):
+ if next_phase is None:next_phase=3 if include_helpers else 6
  ins={i[0]:i for i in cfg['instructions']}; edges={int(k):v for k,v in cfg['edges'].items()}
- leaders={entry,END}
+ leaders={entry,end}
  for a,t,w,m,o in ins.values():
   if control(m,o):
    leaders.update(x for x,_ in edges[a]);
    if a+w in ins:leaders.add(a+w)
  blocks={a:[] for a in leaders}
- for a in leaders-{END}:
+ for a in leaders-{end}:
   start=a
   while True:
    i=ins[a];blocks[start].append(i);a+=i[2]
@@ -140,11 +141,11 @@ def lift(old, image, cfg, *, entry=ENTRY, phase=2, export="run_constructor", inc
  '  '+put('block',c(ids[entry])),'  (loop $dispatch'])
  out.extend(f'   (block $b{ids[a]}' for a in reversed(ascending))
  out.append(f'    (if (i32.ge_u (local.get $block) {c(len(ids))}) (then unreachable))')
- out.append('    (br_table '+' '.join(f'$b{ids[a]}' for a in ascending)+f' $b{ids[END]} (local.get $block))')
+ out.append('    (br_table '+' '.join(f'$b{ids[a]}' for a in ascending)+f' $b{ids[end]} (local.get $block))')
  for a in ascending:
   out.append(f'   ) ;; basic block {ids[a]}: {a:#010x}')
-  if a==END:
-   out.extend(('    '+store(reg('pc'),c(END)), '    (call $flag_mask (i32.const 32) (i32.const 0))',('    (global.set $phase (i32.const 3))' if include_helpers else '    (global.set $phase (i32.const 6))'), '    (return '+c(END)+')'));continue
+  if a==end:
+   out.extend(('    '+store(reg('pc'),c(end)), '    (call $flag_mask (i32.const 32) (i32.const 0))',f'    (global.set $phase (i32.const {next_phase}))', '    (return '+c(end)+')'));continue
   for i in blocks[a]:
    out.append(f'    ;; {i[0]:08x} {"Thumb" if i[1] else "ARM"}: {i[3]} {i[4]}')
    out.extend('    '+s for s in lower(*i,goto,indirect))
