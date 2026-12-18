@@ -2,13 +2,15 @@
 
 ## Resume here — first startup realloc and caller writeback verified
 
-**Checkpoint:** `wasm/realloc-startup-continuation`, based on GitHub branch `wasm/allocator-startup-from-fresh` at `6fac6e5a015ce4c5d905d74f7ef2dd4787e80981`. Use `git rev-parse HEAD` for the revision containing this block.
+**Handoff branch:** `wasm/handoff-verified-setup` (documentation-only updates from the tested code checkpoint). Start a new task branch from its current HEAD; see [NEXT-AI.md](NEXT-AI.md#start-here). This handoff updated documentation only; the runtime tests below are inherited results, not rerun here.
+
+**Tested code:** `51c3e4c4953a50a4087ee3dc74b315ba7b234748`. The latest handoff-only documentation update does not change this tested code or claim new runtime tests. This code checkpoint was based on `wasm/allocator-startup-from-fresh` at `6fac6e5a015ce4c5d905d74f7ef2dd4787e80981`. Handoff commits do not change tested code. See [NEXT-AI.md](NEXT-AI.md#start-here) for pinned fixture paths, test setup, and the implementation map. Run the three realloc-checkpoint commands below **in addition to** the historical shell gate, which predates `--through-realloc`.
 
 **Reproduce from the repository root** with local copies of the pinned original fixtures, Python and Node:
 
 ```bash
 export S3E=/path/to/PES2011.s3e LIBPES=/path/to/libpes2011.so
-printf '%s  %s\n' fa565f26029eb91b61f86376bdcd6337835e0c4e8c849ab07ebb61a79823130e3 "$S3E" f1be49552dab203e6266d35aad4a9189be489d551ae9a79111b7262c57fc12e3 "$LIBPES" | sha256sum -c -
+printf '%s  %s\n' fa565f26029eb91b61f86376bdcd6337835e0c4e8c849ab07ebb61a79823130e "$S3E" f1be49552dab203e6266d35aad4a9189be489d551ae9a79111b7262c57fc12e3 "$LIBPES" | sha256sum -c -
 python3 -m pip install -r constructor/requirements-test.txt
 python3 constructor/arena_startup_diff.py "$S3E" "$LIBPES"  # unchanged default stop before realloc
 python3 constructor/trace_startup_realloc.py "$S3E" "$LIBPES"
@@ -19,9 +21,9 @@ python3 constructor/arena_startup_diff.py "$S3E" "$LIBPES" --through-realloc
 
 **Wasm differential:** One fresh Wasmtime instance runs the native initializer, both startup allocations (`0xa00`, `0x10`), the real translated realloc path, and the caller writeback. There is no injected return, ARM memory snapshot, or seeded allocator metadata. The opt-in test checks the three new PCs, `r0`–`r3`, SP and LR, and 3,182,616 bytes of readable backing and selected allocator globals at each new checkpoint. The default fixture test still stops before realloc. The checked-in prototype is unchanged.
 
-**Passed:** The unchanged stop-before baseline (before tracing) and the stop-before regression on this checkpoint; standalone ARM trace; `--through-realloc`; `--init-only`; `python3 constructor/default_malloc_diff.py "$S3E" "$LIBPES"`; and the documented shell gate below (fixture/build hashes, byte-identical prototype, both startup differential suites, both first-malloc modes, seeded allocator, all instruction checks, Python and Node smoke/heap tests, allocator reference, all three original ARM trace modes). The shell gate used the pinned test packages from pre-staged wheels instead of rerunning its install line.
+**Previously reported passed at the tested code checkpoint** (not rerun for this docs-only handoff): the unchanged stop-before baseline (before tracing) and the stop-before regression on that checkpoint; standalone ARM trace; `--through-realloc`; `--init-only`; `python3 constructor/default_malloc_diff.py "$S3E" "$LIBPES"`; and the documented shell gate below (fixture/build hashes, byte-identical prototype, both startup differential suites, both first-malloc modes, seeded allocator, all instruction checks, Python and Node smoke/heap tests, allocator reference, all three original ARM trace modes). The shell gate used the pinned test packages from pre-staged wheels instead of rerunning its install line.
 
-**Failed:** No final checks failed. **Not run / unverified:** `run-pes-gate.sh` is absent; no browser or gameplay test; no Android import resolver, general realloc behavior (including non-null inputs), or Wasm execution beyond `0x4a139d24` is verified.
+**Failed:** No failures were reported in the prior runtime-test session. **Not rerun for this docs-only handoff:** runtime tests. **Not run / unverified:** `run-pes-gate.sh` is absent; no browser or gameplay test; no Android import resolver, general realloc behavior (including non-null inputs), or Wasm execution beyond `0x4a139d24` is verified.
 
 **One next action:** Continue the same ARM/Wasm startup differential from `0x4a139d24` through the next `s3eMallocBase` request (observed on ARM as `0x90`), keeping the realloc checkpoints as regressions.
 
@@ -29,11 +31,11 @@ python3 constructor/arena_startup_diff.py "$S3E" "$LIBPES" --through-realloc
 
 **Checkpoint:** Continuation branch `wasm/allocator-startup-from-fresh`, based directly on imported `wasm/allocator-default-path` commit `fc732b675e4424cd467cc2ef59cc720605bce8bf`. Confirm the exact current revision with `git rev-parse HEAD`.
 
-**Reproduce** with the pinned original `PES2011.s3e` (SHA-256 `fa565f26029eb91b61f86376bdcd6337835e0c4e8c849ab07ebb61a79823130e3`), `libpes2011.so` (SHA-256 `f1be49552dab203e6266d35aad4a9189be489d551ae9a79111b7262c57fc12e3`), and the dependencies pinned in `constructor/requirements-test.txt`:
+**Reproduce** with the pinned original `PES2011.s3e` (SHA-256 `fa565f26029eb91b61f86376bdcd6337835e0c4e8c849ab07ebb61a79823130e`), `libpes2011.so` (SHA-256 `f1be49552dab203e6266d35aad4a9189be489d551ae9a79111b7262c57fc12e3`), and the dependencies pinned in `constructor/requirements-test.txt`:
 
 ```bash
 export S3E=/path/to/PES2011.s3e LIBPES=/path/to/libpes2011.so
-printf '%s  %s\n' fa565f26029eb91b61f86376bdcd6337835e0c4e8c849ab07ebb61a79823130e3 "$S3E" f1be49552dab203e6266d35aad4a9189be489d551ae9a79111b7262c57fc12e3 "$LIBPES" | sha256sum -c -
+printf '%s  %s\n' fa565f26029eb91b61f86376bdcd6337835e0c4e8c849ab07ebb61a79823130e "$S3E" f1be49552dab203e6266d35aad4a9189be489d551ae9a79111b7262c57fc12e3 "$LIBPES" | sha256sum -c -
 python3 -m pip install -r constructor/requirements-test.txt
 python3 constructor/arena_startup_diff.py "$S3E" "$LIBPES"
 ```
