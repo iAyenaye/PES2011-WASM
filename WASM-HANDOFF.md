@@ -15,8 +15,15 @@ python constructor/check_first_malloc.py /path/PES2011.s3e /path/libpes2011.so /
 
 The test runs `start → resume → run_constructor → return_first_malloc`, compares registers, status flags, VFP, full stack and heap with the seeded reference, and rejects premature calls, unexpected sizes and replay. This is one `0xa00` allocation on a pinned initial stack and arena, not a general allocator. It does not model Airplay globals or callbacks and must not be mixed with the independent heap diagnostic exports.
 
-## Continue here
+## Latest checkpoint: second malloc call
 
-1. Capture the path, branch targets and literal reads after `0x4a139cf8` with `constructor/airplay_reference.py`. Stop at the next external service.
-2. Extend `constructor/lift_constructor.py` to lower that slice at build time and add a differential check of state and guest writes at the new boundary.
-3. Replace this fixed-case malloc model with validated allocator semantics before accepting additional allocations, frees, or callbacks. The game loop, rendering, audio, input, saves and browser integration are still unported.
+The optional continuation now translates 30 ARM/Thumb instructions after `0x4a139cf8`. It initializes part of the first allocated object, updates a game-image global, and stops at the next `s3eMallocBase` call (`PC 0x4a00004c`, `r0 = 0x10`, `LR = 0x4a05f248`). The first allocator model deliberately rejects this second call. No new native services are modeled. `post_malloc_cfg.json` is the pinned trace and 28 image-byte read offsets, not a general control-flow recovery; the lift traps on unobserved paths.
+
+After generating the baseline as above:
+
+```sh
+python constructor/post_malloc.py /path/PES2011.s3e /tmp/pes-wasm/pes2011-startup.wat /tmp/pes-wasm/second-malloc.wasm
+python constructor/check_first_malloc.py /path/PES2011.s3e /path/libpes2011.so /tmp/pes-wasm/pes2011-startup.wat --continuation
+```
+
+In the Wasm, call `run_post_malloc` after `return_first_malloc`. The next task is to compare the original allocator across both requests in the same seeded arena, then replace the first-call-only model with a validated service before resuming at `0x4a05f248`. Do not reuse the standalone heap shim as evidence of matching Airplay behavior. Still not playable.

@@ -4,7 +4,7 @@ from pathlib import Path
 from wasmtime import wat2wasm
 
 
-def build(baseline):
+def extend_wat(baseline):
     source = baseline.read_text().rstrip()
     if not source.endswith(')') or '(export "run_constructor")' not in source:
         raise ValueError('expected generated constructor WAT')
@@ -36,7 +36,11 @@ def build(baseline):
     }.items():
         write(addr, val)
     lines.append(load(0x25003c) + ')')
-    return wat2wasm(source[:-1] + '\n' + '\n'.join(lines) + '\n)\n')
+    return source[:-1] + '\n' + '\n'.join(lines) + '\n)\n'
+
+
+def build(baseline):
+    return wat2wasm(extend_wat(baseline))
 
 
 if __name__ == '__main__':

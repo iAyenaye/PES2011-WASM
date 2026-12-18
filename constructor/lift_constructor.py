@@ -8,7 +8,7 @@ BASE, ENTRY, END = 0x4a000000, 0x4a1d28f0, 0x4a00004c
 STATE, VFP = 0x250000, 0x250080
 ALIASES = dict(sp=13, lr=14, pc=15, ip=12, fp=11, sl=10, sb=9)
 CONDS = dict(eq='(call $z)',ne='(i32.eqz (call $z))',hs='(call $c)',lo='(i32.eqz (call $c))',mi='(call $n)',pl='(i32.eqz (call $n))',ge='(i32.eq (call $n) (call $v))',lt='(i32.ne (call $n) (call $v))',le='(i32.or (call $z) (i32.ne (call $n) (call $v)))')
-OPS=set('add and asr b bic bl blx bx cmp ldr lsl lsr mov mvn orr pop push rsb str sub tst vcmpe vcvt vcvtr vldr vmls vmov vmrs vmul vneg vpop vpush vstr'.split())
+OPS=set('add and asr b bic bl blx bx cmp ldr lsl lsr mov mvn orr pop push rsb str strb sub tst vcmpe vcvt vcvtr vldr vmls vmov vmrs vmul vneg vpop vpush vstr'.split())
 
 def c(x): return f'(i32.const {x:#x})'
 def op(o,a,b): return f'(i32.{o} {a} {b})'
@@ -28,10 +28,10 @@ def split(m):
  if b[-2:] in CONDS and b[:-2] in OPS:return b[:-2],False,b[-2:]
  raise ValueError(m)
 
-def lift(old, image, cfg):
+def lift(old, image, cfg, *, entry=ENTRY, phase=2, export="run_constructor", include_helpers=True):
  ins={i[0]:i for i in cfg['instructions']}; edges={int(k):v for k,v in cfg['edges'].items()}
  def control(m,o):return split(m)[0] in ('b','bl','blx','bx') or (m=='pop' and 'pc' in o)
- leaders={ENTRY,END}
+ leaders={entry,END}
  for a,t,w,m,o in ins.values():
   if control(m,o):
    leaders.update(x for x,_ in edges[a]);
@@ -71,6 +71,8 @@ def lift(old, image, cfg):
     else:out.append(store(freg(r) if fp else reg(r),call('ld',loc)))
    out.append(store(reg('sp'),get('x') if push else op('add',get('x'),n)))
    if 'pc' in regs:out.extend(indirect(a))
+  elif b=='strb':
+   out.append(f'(i32.store8 {call("map",addr(q[1]))} {v(q[0])})')
   elif b in ('ldr','str','vldr','vstr'):
    r=q[0]; off=freg(r) if b.startswith('v') else reg(r); loc=addr(q[1]);
    out.append(store(off,call('ld',loc)) if b.endswith('ldr') else call('st',loc,load(off)))
@@ -107,22 +109,25 @@ def lift(old, image, cfg):
   if control(m,args) and cond:out.append(goto(a+w))
   return out
  prefix=old.strip()[:-1].replace('resume() models the registration and runs to 0x4a1d28f0, NOT the next import.', 'resume() preserves its checkpoint; run_constructor() advances to s3eMallocBase.').replace('image has only the literals used by these two blocks.','image contains only data needed by these startup slices.')
- out=[prefix,HELPERS,
+ out=[prefix]
+ if include_helpers:
+  out.extend([HELPERS,
  ' (global (export "malloc_boundary_pc") i32 (i32.const 0x4a00004c))',
- ' (global (export "vfp_offset") i32 (i32.const 0x250080))',
- ' (func (export "run_constructor") (result i32) (local $block i32) (local $x i32) (local $target i32)',
- '  (if (i32.ne (global.get $phase) (i32.const 2)) (then unreachable))',
- '  (if (i32.ne (i32.load (i32.const 0x25003c)) (i32.const 0x4a1d28f0)) (then unreachable))',
+ ' (global (export "vfp_offset") i32 (i32.const 0x250080))'])
+ out.extend([
+ f' (func (export "{export}") (result i32) (local $block i32) (local $x i32) (local $target i32)',
+ f'  (if (i32.ne (global.get $phase) (i32.const {phase})) (then unreachable))',
+ f'  (if (i32.ne (i32.load (i32.const 0x25003c)) (i32.const {entry:#x})) (then unreachable))',
  '  (if (i32.lt_u (i32.load (i32.const 0x250034)) (i32.const 0x0800007c)) (then unreachable))',
  '  (global.set $phase (i32.const 4)) ;; Do not replay after a partial run traps.',
- '  '+put('block',c(ids[ENTRY])),'  (loop $dispatch']
+ '  '+put('block',c(ids[entry])),'  (loop $dispatch'])
  out.extend(f'   (block $b{ids[a]}' for a in reversed(ascending))
  out.append(f'    (if (i32.ge_u (local.get $block) {c(len(ids))}) (then unreachable))')
  out.append('    (br_table '+' '.join(f'$b{ids[a]}' for a in ascending)+f' $b{ids[END]} (local.get $block))')
  for a in ascending:
   out.append(f'   ) ;; basic block {ids[a]}: {a:#010x}')
   if a==END:
-   out.extend(('    '+store(reg('pc'),c(END)), '    (call $flag_mask (i32.const 32) (i32.const 0))','    (global.set $phase (i32.const 3))', '    (return '+c(END)+')'));continue
+   out.extend(('    '+store(reg('pc'),c(END)), '    (call $flag_mask (i32.const 32) (i32.const 0))',('    (global.set $phase (i32.const 3))' if include_helpers else '    (global.set $phase (i32.const 6))'), '    (return '+c(END)+')'));continue
   for i in blocks[a]:
    out.append(f'    ;; {i[0]:08x} {"Thumb" if i[1] else "ARM"}: {i[3]} {i[4]}')
    out.extend('    '+s for s in lower(*i))
