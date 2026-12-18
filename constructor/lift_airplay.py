@@ -122,6 +122,7 @@ def lower(row, ids, targets, code):
         out.append(f'(drop {call("sub_flags", v(q[0]), v(q[1]))})')
     elif b == 'tst':
         if not thumb and q[1].startswith('#') and code:
+            # ARM immediate rotation is encoded separately from the decoded value.
             imm_rot = (int.from_bytes(code, 'little') >> 8) & 15
             if imm_rot:
                 out.append(call('flag_mask', c(0x20000000), c((int(q[1][1:], 0) >> 2) & 0x20000000)))
@@ -236,7 +237,7 @@ def lift(old, image, runtime, cfg):
            f'(global (export "airplay_boundary_pc") i32 {c(end)})']
     for a, off, span in ((BASE, 0, 0x228dbc), (STACK, 0x230000, 0x20000), (LIB, LIB_WASM, LIB_SPAN), (HEAP, HEAP_WASM, HEAP_SPAN)):
         out.append(f'(func $port_contains_{off:x} (param $a i32) (param $n i32) (result i32) '
-                   f'{op("le_u", op("sub", get("a"), c(a)), op("sub", c(span), get("n"))})')
+                   f'{op("le_u", op("sub", get("a"), c(a)), op("sub", c(span), get("n")))})')
     out.append('(func $port_addr (param $a i32) (param $n i32) (result i32)')
     for a, off in ((BASE, 0), (STACK, 0x230000), (LIB, LIB_WASM), (HEAP, HEAP_WASM)):
         out.append(f' (if {call(f"port_contains_{off:x}", get("a"), get("n"))} (then (return {op("add", op("sub", get("a"), c(a)), c(off))})))')
@@ -282,8 +283,10 @@ def lift(old, image, runtime, cfg):
             f'  {put("block", f"(call_indirect $port_table (type $port_block) {get('block')})")}',
             '  (br_if $next (local.get $block)))',
             ' (global.set $phase (i32.const 5))', f' {c(end)})']
+    # Only static data referenced by the traced slice is copied into the build.
+    # Original game data is supplied locally, not checked into this continuation.
     existing = set()
-    for addr, s in re.findall(r'\(data \(i32.const (0x[\da-f]+)\) \"([^\"]*)\"\)', old):
+    for addr, s in re.findall(r'\(data \(i32.const (0x[\da-f]+)\) "([^"]*)"\)', old):
         existing.update(range(int(addr, 16), int(addr, 16) + len(s) // 3))
     chunks = []
     for offset in sorted(cfg['read_offsets']):
@@ -303,5 +306,5 @@ def lift(old, image, runtime, cfg):
             chunks.append((offset, bytearray([byte])))
     for offset, blob in chunks:
         literal = ''.join(f'\\{x:02x}' for x in blob)
-        out.append(f'(data (i32.const {offset:#x}) \"{literal}\")')
+        out.append(f'(data (i32.const {offset:#x}) "{literal}")')
     return '\n'.join(out + [')', ''])
