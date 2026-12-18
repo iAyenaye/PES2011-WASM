@@ -1,11 +1,12 @@
 # PES 2011 → WebAssembly
 
-**Status: startup prototype, not playable.** The translated ARM/Thumb startup runs as a genuine `.wasm` module with zero imports. JavaScript is only used by the test runner to instantiate Wasm and check the result.
+**Status: startup + standalone heap prototype, not playable.** The translated ARM/Thumb startup runs as a genuine `.wasm` module with zero imports. JavaScript is only used by the test runner to instantiate Wasm and check the result.
 
 ## Run and rebuild
 
 ```sh
 node tests/smoke.mjs
+node tests/heap.mjs
 wat2wasm prototype/pes2011-startup.wat -o prototype/pes2011-startup.wasm
 (cd prototype && sha256sum -c SHA256SUMS.txt)
 ```
@@ -17,7 +18,7 @@ python3 -m pip install -r tests/requirements.txt
 python3 tests/differential.py /path/to/PES2011.s3e
 ```
 
-The runner pins the SHA-256 of the input S3E and compares both transitions against Unicorn executing the original ARM/Thumb instructions. The first Airplay call is modeled, not executed in native Airplay.
+The differential runner uses deterministic seed 2011 for 128 cases (five boundary stack pointers plus 123 seeded random pointers). It also runs a 1,485-instruction ARM reference trace from the constructor checkpoint to the first `s3eMallocBase` import; that constructor trace is ARM-only, not compared against Wasm yet. The runner pins the SHA-256 of the input S3E and compares both transitions against Unicorn executing the original ARM/Thumb instructions. The first Airplay call is modeled, not executed in native Airplay.
 
 ## Prototype ABI
 
@@ -27,8 +28,14 @@ The runner pins the SHA-256 of the input S3E and compares both transitions again
 - `resume()` models registration by copying three callback addresses to `registered_callbacks_offset` (`0x250048`), then runs the next 38 ARM/Thumb instructions to `continuation_pc` (`0x4a1d28f0`). The callbacks are recorded but not invoked; guest FPSCR is tracked, not applied to Wasm floating-point operations.
 - Guest image address `0x4a000000 + n` maps to Wasm memory offset `n`. Guest stack address `0x08000000 + n` maps to `0x230000 + n`. This module seeds only the required literals and data, not a runnable image of the whole game.
 
+## Standalone heap shim (not wired into constructor)
+
+- Exports: `heap_alloc(size)`, `heap_free(ptr)`, and `heap_used()`; the Wasm module still has zero imports.
+- Reserves 1 MiB at Wasm offsets `0x300000..0x400000` and maps guest pointers `0x09000000..0x09100000` into that region. Allocations are 8-byte aligned with an 8-byte header, a bounded bump allocator and first-fit freed-block reuse. Freed blocks are reused whole; splitting and adjacent-block coalescing are not implemented. `heap_used()` reports the high-water reserved span including headers, not live payload bytes.
+- This is an experimental Wasm-side heap, **not verified as the exact `s3eMallocBase` ABI**, and the constructor does not call it. Run `node tests/heap.mjs` for the heap unit checks; these are not an ARM-vs-Wasm allocator comparison.
+
 ## Next milestone
 
-Translate the constructor path from `0x4a1d28f0` and implement heap behavior. The next observed Airplay call on the **reference ARM path** is `s3eMallocBase` (`0x4a00004c`); the Wasm build does not reach it yet. Graphics, audio, input, and file APIs are still unported. See [PROGRESS.md](PROGRESS.md).
+Translate the constructor path from `0x4a1d28f0` and implement heap behavior. The ARM reference reaches `s3eMallocBase` (`0x4a00004c`) after 1,485 dynamic instructions from the constructor checkpoint; the Wasm build still does not execute that constructor path or call the heap shim. Graphics, audio, input, and file APIs are still unported. See [PROGRESS.md](PROGRESS.md).
 
 Unofficial fan and research project, not affiliated with or endorsed by Konami or the PES rights holders. Game code and assets remain the property of their owners; this project does not grant any license to them.

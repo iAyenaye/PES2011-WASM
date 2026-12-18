@@ -24,3 +24,12 @@
 - The next call observed in the reference run is `s3eMallocBase` at `0x4a00004c`. The Wasm does not get there yet. Callback invocation, allocator behavior, game logic beyond the constructor checkpoint, and browser platform services are not implemented.
 
 New analysis inspected only `PES2011_decoded/assets/PES2011.s3e` from source revision `2e4d5c2851d799e3cf3e3c09ee7d8aae0bf85851`.
+
+
+## 2026-12-18: ARM constructor trace and isolated Wasm heap shim
+
+- Read live `README.md` and `PROGRESS.md` before editing; both matched the previous ZIP byte-for-byte. Used only the `PES2011_decoded/assets/PES2011.s3e` binary as ARM reference input; the alternate JADX decompilation was not used.
+- Re-ran Unicorn on the original ARM/Thumb image from `0x4a1d28f0`: it reaches `s3eMallocBase` (`0x4a00004c`) after 1,485 dynamic instructions. At the first import, `r0 = 0x10` (16-byte request). This constructor path has not been translated to Wasm.
+- Added a separate bounded 1 MiB Wasm heap shim: 8-byte alignment, bump allocation, first-fit freed-block reuse, mapped guest addresses, and traps for invalid/double frees and exhaustion. It is not wired into the constructor and is not claimed to match the native allocator ABI. Freed blocks are reused whole; splitting and coalescing are not implemented.
+- Verified: existing 128-case ARM/Thumb differential checks at the two prior startup checkpoints, new Wasm heap unit tests, existing Node smoke test, and browser Wasm smoke. `README.md` includes commands and the pinned reference input hash.
+- Still not playable: no constructor instructions after `0x4a1d28f0` are in Wasm; no real `s3eMallocBase` ABI integration or game graphics/audio/input/filesystem.
