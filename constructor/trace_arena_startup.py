@@ -83,7 +83,7 @@ class Host:
         return None
 
 
-def trace(image, runtime, mode, *, observe=None):
+def trace(image, runtime, mode, *, observe=None, after=None):
     uc = ar.arm_instance(image, runtime, seeded=False)
     uc.reg_write(UC_ARM_REG_CPSR, 0x1d3)
     uc.reg_write(UC_ARM_REG_SP, ar.STACK + 0x1f000)
@@ -168,8 +168,7 @@ def trace(image, runtime, mode, *, observe=None):
             writes.append((pc, addr, size, value))
             print(f'guest write PC {pc:#010x}: [{addr:#010x}]/{size} = {value:#x}')
 
-    uc.hook_add(UC_HOOK_CODE, step)
-    uc.hook_add(UC_HOOK_MEM_WRITE, write)
+    hooks = (uc.hook_add(UC_HOOK_CODE, step), uc.hook_add(UC_HOOK_MEM_WRITE, write))
     require(words(RECORD, 2) == (0, 0), 'arena metadata must start zero and unseeded')
     if mode != 'without-init':
         print(f'native BL at {NATIVE_CALL:#010x}; Thumb initializer entry {INIT | 1:#010x}')
@@ -210,6 +209,10 @@ def trace(image, runtime, mode, *, observe=None):
                 for row in cfg['instructions']), 'seeded configuration no longer agrees with ARM decode')
     require(cfg['edges'][DISPATCH] == [], 'Wasm default dispatch edge is no longer missing; update this probe')
     print(f'Existing Wasm slice has no edge for BL {DISPATCH:#010x} -> {DEFAULT_MALLOC:#010x}.')
+    if after is not None:
+        for hook in hooks:
+            uc.hook_del(hook)
+        after(uc)
 
 
 def main():

@@ -17,6 +17,7 @@ from unicorn.arm_const import UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_R0
 import wasmtime as w
 
 import trace_arena_startup as ref
+import trace_startup_realloc as realloc
 from constructor_check import packed
 from lift_constructor import (HELPERS, STATE, c, call, control, get, load,
                               lower, op, put, reg, store)
@@ -46,28 +47,33 @@ def is_control(mnemonic, operands):
         return False  # The strict lowering step handles additional forms.
 
 
-def capture(image, runtime):
+def capture(image, runtime, *, through_realloc=False):
     decoders = [Cs(CS_ARCH_ARM, mode) for mode in (CS_MODE_ARM, CS_MODE_THUMB)]
     rows, edges, checkpoints = {}, defaultdict(set), []
     previous = None
     pending = None
+    abi = {}
+    terminals = (*IMPORTS, *ref.PLT_NAMES, ref.NATIVE_RETURN, ref.REALLOC)
 
     def observe(uc, pc, width):
         nonlocal previous, pending
         if pc not in rows:
-            if pc in (*IMPORTS, *ref.PLT_NAMES, ref.NATIVE_RETURN, ref.REALLOC):
+            if pc in terminals:
                 rows[pc] = (pc, False, width, '', '')
             else:
                 thumb = bool(uc.reg_read(UC_ARM_REG_CPSR) & THUMB)
                 ins = next(decoders[thumb].disasm(bytes(uc.mem_read(pc, width)), pc), None)
                 require(ins is not None and ins.size == width, f'cannot decode {pc:#010x}')
                 rows[pc] = (pc, thumb, width, ins.mnemonic, ins.op_str)
-        thumb = bool(uc.reg_read(UC_ARM_REG_CPSR) & THUMB) if pc in (*IMPORTS, *ref.PLT_NAMES, ref.NATIVE_RETURN, ref.REALLOC) else rows[pc][1]
+        thumb = bool(uc.reg_read(UC_ARM_REG_CPSR) & THUMB) if pc in terminals else rows[pc][1]
         if previous is not None:
             edges[previous].add(pc | int(thumb))
         _, _, _, mnemonic, operands = rows[pc]
         previous = pc if pc in ref.PLT_NAMES or (mnemonic and is_control(mnemonic, operands)) else None
-        if pc == ref.NATIVE_RETURN or pc == pending:
+        if through_realloc and pc in (ref.REALLOC, realloc.RETURN, realloc.CALLER):
+            require(pc not in abi, f'duplicate realloc checkpoint {pc:#010x}')
+            abi[pc] = realloc.registers(uc)
+        if pc == ref.NATIVE_RETURN or pc == pending or pc in abi:
             regions = [(ref.RECORD, 8), (ref.GLOBALS + 0x88, 4), (ref.CALLBACKS, 12)]
             regions.extend((lo, hi - lo + 1) for lo, hi, perms in uc.mem_regions()
                            if ref.BACKING <= lo < HOST_END and perms & UC_PROT_READ)
@@ -78,11 +84,15 @@ def capture(image, runtime):
             require(pending is None, 'unexpected nested allocation in ARM')
             pending = uc.reg_read(UC_ARM_REG_LR) & ~1
 
-    ref.trace(image, runtime, 'full', observe=observe)
-    require(len(checkpoints) == 3 and checkpoints[0][0] == ref.NATIVE_RETURN,
-            'ARM did not capture all three returns')
-    require(tuple(x[1] for x in checkpoints) == (0, *RESULTS), 'unexpected ARM results')
-    return rows, edges, checkpoints
+    def after(uc):
+        realloc.extend(uc, observe=observe)
+
+    ref.trace(image, runtime, 'full', observe=observe, after=after if through_realloc else None)
+    require(checkpoints[0][0] == ref.NATIVE_RETURN and tuple(x[1] for x in checkpoints[:3]) == (0, *RESULTS),
+            'ARM did not capture the expected startup returns')
+    tail = (ref.REALLOC, realloc.RETURN, realloc.CALLER) if through_realloc else ()
+    require(tuple(x[0] for x in checkpoints[3:]) == tail, 'unexpected ARM realloc checkpoints')
+    return rows, edges, checkpoints, abi
 
 
 def extra_lower(pc, thumb, width, mnemonic, operands):
@@ -90,6 +100,14 @@ def extra_lower(pc, thumb, width, mnemonic, operands):
     args = re.split(r', (?![^\[]*\]|[^\{]*\})', operands)
     dst = args[0]
     r = lambda name: load(reg(name))
+    if mnemonic == 'ldrd' and not thumb and width == 4 and len(args) == 3:
+        # The caller uses the A32 immediate-offset form with zero offset,
+        # no writeback, and an even/odd register pair.
+        lo, hi, addr = args
+        if (re.fullmatch(r'r(?:0|2|4|6|8|10|12)', lo) and hi == f'r{int(lo[1:]) + 1}'
+                and re.fullmatch(r'\[r(?:[0-9]|1[0-2])\]', addr)):
+            return [put('x', r(addr[1:-1])), store(reg(lo), call('ld', get('x'))),
+                    store(reg(hi), call('ld', op('add', get('x'), c(4))))]
     if mnemonic == 'sbcs' and thumb and width == 2 and len(args) == 2:
         return [store(reg(dst), call('sbc_flags', r(dst), r(args[1])))]
     if mnemonic == 'rsbs' and thumb and width == 2 and len(args) == 3 and args[2] == '#0':
@@ -132,7 +150,7 @@ SBC = '''
 '''
 
 
-def module_text(rows, edges, regions):
+def module_text(rows, edges, regions, *, imports=IMPORTS):
     """Emit a bounded Wasm dispatcher and lower all traced guest instructions."""
     ids = {pc: i for i, pc in enumerate(sorted(rows))}
     offsets, cursor = {}, 0x260000
@@ -192,8 +210,8 @@ def module_text(rows, edges, regions):
                 raise RuntimeError(f'cannot lower {pc:#010x}: {mnemonic} {operands}: {exc}') from exc
             if not is_control(mnemonic, operands):
                 out += [goto(pc + width)]
-        elif pc in IMPORTS:
-            out += [goto(IMPORTS[pc] & ~1)]
+        elif pc in imports:
+            out += [goto(imports[pc] & ~1)]
         elif pc in ref.PLT_NAMES:
             out += [call('service', c(pc), *(load(reg(f'r{j}')) for j in range(4))),
                     put('target', load(reg('lr'))), *indirect(pc)]
@@ -234,11 +252,12 @@ class Mappings:
         self.mark(addr, size, False)
 
 
-def check(image, runtime, *, init_only=False):
-    rows, edges, checkpoints = capture(image, runtime)
+def check(image, runtime, *, init_only=False, through_realloc=False):
+    rows, edges, checkpoints, abi = capture(image, runtime, through_realloc=through_realloc)
+    imports = {**IMPORTS, ref.REALLOC: realloc.TARGET} if through_realloc else IMPORTS
     spans = {ref.ar.BASE: 0x230000, ref.ar.LIB: LIB_SPAN, ref.ar.STACK: 0x20000,
              ref.BACKING: HOST_END - ref.BACKING}
-    text, offsets, ids = module_text(rows, edges, spans)
+    text, offsets, ids = module_text(rows, edges, spans, imports=imports)
     config = w.Config()
     config.consume_fuel = True
     engine = w.Engine(config)
@@ -268,6 +287,11 @@ def check(image, runtime, *, init_only=False):
             raise RuntimeError(f'{label}: Wasm stopped at guest PC {read32(reg("pc")):#010x}: {exc}') from exc
         require(read32(STATE) == result,
                 f'{label}: r0 ARM={result:#010x}, Wasm={read32(STATE):#010x}')
+        if pc in abi:
+            names = ('r0', 'r1', 'r2', 'r3', 'sp', 'lr')
+            for name, arm in zip(names, abi[pc], strict=True):
+                actual = read32(reg(name))
+                require(actual == arm, f'{label}: {name} ARM={arm:#010x}, Wasm={actual:#010x}')
         for lo, arm in expected.items():
             base = ref.ar.LIB if lo < ref.BACKING else ref.BACKING
             offset = offsets[base] + lo - base
@@ -292,8 +316,13 @@ def check(image, runtime, *, init_only=False):
     if init_only:
         return
     ex['enter_s3e'](s)
-    for size, checkpoint in zip(SIZES, checkpoints[1:], strict=True):
+    for size, checkpoint in zip(SIZES, checkpoints[1:3], strict=True):
         check_at(f'malloc({size:#x}) return', checkpoint)
+    if through_realloc:
+        for label, checkpoint in zip(('realloc entry', 'realloc return', 'caller buffer writeback'),
+                                     checkpoints[3:], strict=True):
+            check_at(label, checkpoint)
+        return
     try:
         require(ex['run_to'](s, ids[ref.REALLOC]) == ids[ref.REALLOC], 'wrong final stop')
     except w.Trap as exc:
@@ -305,9 +334,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('s3e', type=Path)
     parser.add_argument('runtime', type=Path)
-    parser.add_argument('--init-only', action='store_true', help='stop Wasm immediately after the verified native init')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--init-only', action='store_true', help='stop Wasm immediately after the verified native init')
+    mode.add_argument('--through-realloc', action='store_true', help='also verify the first realloc and caller writeback')
     args = parser.parse_args()
-    check(ref.ar.load_image(args.s3e), load_runtime(args.runtime), init_only=args.init_only)
+    check(ref.ar.load_image(args.s3e), load_runtime(args.runtime),
+          init_only=args.init_only, through_realloc=args.through_realloc)
 
 
 if __name__ == '__main__':

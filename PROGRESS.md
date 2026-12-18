@@ -1,6 +1,31 @@
 # Progress log
 
-## Resume here — fresh Wasm arena startup differential passed
+## Resume here — first startup realloc and caller writeback verified
+
+**Checkpoint:** `wasm/realloc-startup-continuation`, based on GitHub branch `wasm/allocator-startup-from-fresh` at `6fac6e5a015ce4c5d905d74f7ef2dd4787e80981`. Use `git rev-parse HEAD` for the revision containing this block.
+
+**Reproduce from the repository root** with local copies of the pinned original fixtures, Python and Node:
+
+```bash
+export S3E=/path/to/PES2011.s3e LIBPES=/path/to/libpes2011.so
+printf '%s  %s\n' fa565f26029eb91b61f86376bdcd6337835e0c4e8c849ab07ebb61a79823130e3 "$S3E" f1be49552dab203e6266d35aad4a9189be489d551ae9a79111b7262c57fc12e3 "$LIBPES" | sha256sum -c -
+python3 -m pip install -r constructor/requirements-test.txt
+python3 constructor/arena_startup_diff.py "$S3E" "$LIBPES"  # unchanged default stop before realloc
+python3 constructor/trace_startup_realloc.py "$S3E" "$LIBPES"
+python3 constructor/arena_startup_diff.py "$S3E" "$LIBPES" --through-realloc
+```
+
+**ARM reference:** At `0x4a000054`, `r0=0`, `r1=0xc`, `r2=0x4a000054`, `r3=4`, `SP=0x0801ef90`, `LR=0x4a0c7a67`. The existing direct fixture binding enters Thumb at `0x010411c9`, not via Android's import resolver. The observed null-pointer path reaches the native allocator and returns `0x0a001dc0` at Thumb PC `0x4a0c7a66`; no further host dependency occurs through this call and writeback. The allocator stores `0x0a001dc8`, `0x11` and `0x2ff5d1` at `0x0a00102c`, `0x0a001dbc` and `0x0a001dcc`, respectively. By caller checkpoint `0x4a139d24`, the caller has stored the new pointer at `0x0a001da8`, `0x0a0013a8` into the new buffer, and count `1` at `0x0a001dac`.
+
+**Wasm differential:** One fresh Wasmtime instance runs the native initializer, both startup allocations (`0xa00`, `0x10`), the real translated realloc path, and the caller writeback. There is no injected return, ARM memory snapshot, or seeded allocator metadata. The opt-in test checks the three new PCs, `r0`–`r3`, SP and LR, and 3,182,616 bytes of readable backing and selected allocator globals at each new checkpoint. The default fixture test still stops before realloc. The checked-in prototype is unchanged.
+
+**Passed:** The unchanged stop-before baseline (before tracing) and the stop-before regression on this checkpoint; standalone ARM trace; `--through-realloc`; `--init-only`; `python3 constructor/default_malloc_diff.py "$S3E" "$LIBPES"`; and the documented shell gate below (fixture/build hashes, byte-identical prototype, both startup differential suites, both first-malloc modes, seeded allocator, all instruction checks, Python and Node smoke/heap tests, allocator reference, all three original ARM trace modes). The shell gate used the pinned test packages from pre-staged wheels instead of rerunning its install line.
+
+**Failed:** No final checks failed. **Not run / unverified:** `run-pes-gate.sh` is absent; no browser or gameplay test; no Android import resolver, general realloc behavior (including non-null inputs), or Wasm execution beyond `0x4a139d24` is verified.
+
+**One next action:** Continue the same ARM/Wasm startup differential from `0x4a139d24` through the next `s3eMallocBase` request (observed on ARM as `0x90`), keeping the realloc checkpoints as regressions.
+
+## Prior checkpoint — fresh Wasm arena startup differential passed
 
 **Checkpoint:** Continuation branch `wasm/allocator-startup-from-fresh`, based directly on imported `wasm/allocator-default-path` commit `fc732b675e4424cd467cc2ef59cc720605bce8bf`. Confirm the exact current revision with `git rev-parse HEAD`.
 
