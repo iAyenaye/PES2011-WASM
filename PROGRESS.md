@@ -33,3 +33,9 @@ New analysis inspected only `PES2011_decoded/assets/PES2011.s3e` from source rev
 - Added a separate bounded 1 MiB Wasm heap shim: 8-byte alignment, bump allocation, first-fit freed-block reuse, mapped guest addresses, and traps for invalid/double frees and exhaustion. It is not wired into the constructor and is not claimed to match the native allocator ABI. Freed blocks are reused whole; splitting and coalescing are not implemented.
 - Verified: existing 128-case ARM/Thumb differential checks at the two prior startup checkpoints, new Wasm heap unit tests, existing Node smoke test, and browser Wasm smoke. `README.md` includes commands and the pinned reference input hash.
 - Still not playable: no constructor instructions after `0x4a1d28f0` are in Wasm; no real `s3eMallocBase` ABI integration or game graphics/audio/input/filesystem.
+
+## Constructor continuation
+
+- Added `run_constructor()` from `0x4a1d28f0` to the first `s3eMallocBase` call at `0x4a00004c`. The compiled slice covers 247 distinct instructions and 1,447 dynamic instructions on the tested path (1,485 when counted from the beginning of `resume()`). No runtime ARM decoder or imports.
+- Fixed the upstream overlap of the third registered callback word and the heap cursor: heap metadata has moved to `0x250058` / `0x25005c`. Callback ABI unchanged.
+- Verified 128/128 cases via Wasmtime with an offline Unicorn reference. The call is reached, not implemented. No menu, matches, or browser runtime yet. See `README-CONSTRUCTOR.md`.
