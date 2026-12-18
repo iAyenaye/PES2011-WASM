@@ -33,3 +33,10 @@ New analysis inspected only `PES2011_decoded/assets/PES2011.s3e` from source rev
 - Added a separate bounded 1 MiB Wasm heap shim: 8-byte alignment, bump allocation, first-fit freed-block reuse, mapped guest addresses, and traps for invalid/double frees and exhaustion. It is not wired into the constructor and is not claimed to match the native allocator ABI. Freed blocks are reused whole; splitting and coalescing are not implemented.
 - Verified: existing 128-case ARM/Thumb differential checks at the two prior startup checkpoints, new Wasm heap unit tests, existing Node smoke test, and browser Wasm smoke. `README.md` includes commands and the pinned reference input hash.
 - Still not playable: no constructor instructions after `0x4a1d28f0` are in Wasm; no real `s3eMallocBase` ABI integration or game graphics/audio/input/filesystem.
+
+## 2026-12-18: browser boot test (emulation approach)
+- Added `web/`, `start.py`, `tests/boot.cjs` and `BOOT-TEST.md`: a browser host that emulates the original ARM engine with Unicorn.js (fetched at first run, hash-pinned, not bundled) and handles Airplay calls in JavaScript.
+- Reported by the author: the original engine starts in WebAssembly, reads the `package.dz` index, and stops at the unimplemented `s3eSocketAccept` import (`0x4a000334`) before the menu. Checked in Node and headless Chromium.
+- Not re-run here: the game files are not in the repo. Here I only checked the JavaScript and Python files for syntax errors.
+- Note on direction: this is **emulation**, not translation to Wasm like `prototype/`. It is likely faster to reach a running game, but it relies on a GPL-2.0 dependency and on JavaScript for the host calls (graphics, audio, input and files are still not implemented). Decide which approach, or both, to continue with.
+- Next: implement `s3eSocketAccept` as the engine expects (it seems to expect an allocated pointer, not a network socket), then the next Airplay calls.
