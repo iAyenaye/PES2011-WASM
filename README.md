@@ -1,36 +1,34 @@
-# PES 2011 → WebAssembly (work in progress)
+# PES 2011 → WebAssembly
 
-An experiment to run **PES 2011 (XE3U)**, an Airplay SDK `.s3e` game for mobile, in the browser by translating its ARM/Thumb code to **WebAssembly**. This repo keeps the progress so the work can continue across sessions and by different people or AIs.
+**Status: startup prototype, not playable.** The translated ARM/Thumb startup runs as a genuine `.wasm` module with zero imports. JavaScript is only used by the test runner to instantiate Wasm and check the result.
 
-> **Status: early prototype. Not playable.** Only the first ~20 startup instructions are translated.
+## Run and rebuild
 
-Source material: [PES-2011-decompile](https://github.com/iAyenaye/PES-2011-decompile) (decoded game and engine files). Related: [Discord](https://discord.gg/tMEt9cnbJ) · [X](https://x.com/iAyenaye/)
-
-## What exists so far
-| File | What it is |
-|---|---|
-| `prototype/pes2011-startup.wasm` | Real WebAssembly (755 bytes, no imports, no JavaScript game logic) |
-| `prototype/pes2011-startup.wat` | Readable source with the original ARM/Thumb instructions as comments |
-| `prototype/SHA256SUMS.txt` | Checksums |
-| `tests/smoke.mjs` | Loads the module and checks that `start()` stops at the boundary |
-| `PROGRESS.md` | Log of what's done, what's verified, and the next steps |
-
-It translates the entry at `0x4a1d2a20` and stops at `0x4a000050` (`s3eMemorySetUserMemMgr`), just before the first Airplay call. It is **not resumable** yet.
-
-## Try it
-```
+```sh
 node tests/smoke.mjs
+wat2wasm prototype/pes2011-startup.wat -o prototype/pes2011-startup.wasm
+(cd prototype && sha256sum -c SHA256SUMS.txt)
 ```
 
-## Memory ABI (little endian)
-- Guest register state lives at `0x250000`: `r0..r15`, then CPSR
-- Seed the guest stack pointer in `[0x08000020, 0x08020000]` (4-byte aligned), plus LR and any initial registers
-- Wasm memory offset = guest image address − `0x4a000000`, or guest stack address − `0x08000000` + `0x230000`
-- Exports: `memory`, `state_offset`, `initial_sp` (suggested, not preset), `boundary_pc`, `start()`
-- Calling `start()` twice requires resetting the state first
+For the reference comparison, install the test dependency and point the runner at your matching `PES2011.s3e` from `PES2011_decoded/assets/` (not included here):
 
-## Where this is going
-Run `PES2011.s3e` in a browser. That needs the Airplay host calls implemented (starting with `s3eMemorySetUserMemMgr`), the rest of the code translated, and browser replacements for graphics, audio, input and file APIs. See [`PROGRESS.md`](PROGRESS.md).
+```sh
+python3 -m pip install -r tests/requirements.txt
+python3 tests/differential.py /path/to/PES2011.s3e
+```
 
-## Disclaimer
-Unofficial fan and research project, not affiliated with or endorsed by Konami or the PES rights holders. Game code and assets remain the property of their owners; this repo does not grant any license to them.
+The runner pins the SHA-256 of the input S3E and compares both transitions against Unicorn executing the original ARM/Thumb instructions. The first Airplay call is modeled, not executed in native Airplay.
+
+## Prototype ABI
+
+- `memory` is little endian. At `state_offset` (`0x250000`): 16 ARM registers (`r0`–`r15`), CPSR at `+0x40` and guest FPSCR at `+0x44`.
+- Set guest SP before `start()` (suggestion: `initial_sp`). For `start()` and `resume()`, use a word-aligned SP in `0x08000028`–`0x08020000`, with CPSR in little-endian ARM state. `start()` alone still permits the original lower stack bound (`0x08000020`). Initialize the guest register file before each new run.
+- `start()` returns `boundary_pc` (`0x4a000050`) before `s3eMemorySetUserMemMgr`. The original `start()` ABI is unchanged. `resume()` is only valid after a successful `start()` and traps on invalid or repeated calls.
+- `resume()` models registration by copying three callback addresses to `registered_callbacks_offset` (`0x250048`), then runs the next 38 ARM/Thumb instructions to `continuation_pc` (`0x4a1d28f0`). The callbacks are recorded but not invoked; guest FPSCR is tracked, not applied to Wasm floating-point operations.
+- Guest image address `0x4a000000 + n` maps to Wasm memory offset `n`. Guest stack address `0x08000000 + n` maps to `0x230000 + n`. This module seeds only the required literals and data, not a runnable image of the whole game.
+
+## Next milestone
+
+Translate the constructor path from `0x4a1d28f0` and implement heap behavior. The next observed Airplay call on the **reference ARM path** is `s3eMallocBase` (`0x4a00004c`); the Wasm build does not reach it yet. Graphics, audio, input, and file APIs are still unported. See [PROGRESS.md](PROGRESS.md).
+
+Unofficial fan and research project, not affiliated with or endorsed by Konami or the PES rights holders. Game code and assets remain the property of their owners; this project does not grant any license to them.
