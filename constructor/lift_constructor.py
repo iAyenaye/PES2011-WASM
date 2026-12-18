@@ -88,13 +88,21 @@ def lower(a,t,w,m,args,goto,indirect):
    if b in ('lsl','lsr','asr'):
     val=call('shift_'+b,x,y)
     if flags:
-     # Immediate shifts only. C is the last bit shifted out: bit 32-n of x for lsl #n,
-     # bit n-1 for lsr/asr #n; "lsls #0" is a flag-setting move and leaves C unchanged.
-     assert q[-1].startswith('#'), 'flag-setting register shifts are not lowered'
-     n=int(q[-1][1:],0)
-     if b=='lsl':assert 0<=n<=31
-     else:assert 1<=n<=32
-     if n:out.append(call('flag_mask',c(0x20000000),op('shl',op('and',op('shr_u',x,c(32-n if b=='lsl' else n-1)),c(1)),c(29))))
+     if q[-1].startswith('#'):
+      # C is the last bit shifted out; LSLS #0 preserves C.
+      n=int(q[-1][1:],0)
+      if b=='lsl':assert 0<=n<=31
+      else:assert 1<=n<=32
+      if n:out.append(call('flag_mask',c(0x20000000),op('shl',op('and',op('shr_u',x,c(32-n if b=='lsl' else n-1)),c(1)),c(29))))
+     else:
+      assert t and w==2 and len(q)==2 and b in ('lsl','lsr'), 'flag-setting register shift form is not lowered'
+      # Thumb register shifts use the low byte. Zero preserves C; >32 clears C.
+      out.append(put('x',op('and',y,c(255))))
+      n=get('x')
+      bit=op('sub',c(32),n) if b=='lsl' else op('sub',n,c(1))
+      carry=op('and',op('shr_u',x,bit),c(1))
+      carry=op('shl',f'(select {carry} {c(0)} {op("le_u",n,c(32))})',c(29))
+      out.append(f'(if {n} (then {call("flag_mask",c(0x20000000),carry)}))')
    elif flags and b in ('add','sub','rsb'):val=call('add_flags' if b=='add' else 'sub_flags',x,y);flags=False
    else:
     # Flag-setting logical ops leave C untouched (so N,Z only is exact) for the 16-bit Thumb
@@ -107,7 +115,7 @@ def lower(a,t,w,m,args,goto,indirect):
  if control(m,args) and cond:out.append(goto(a+w))
  return out
 
-def lift(old, image, cfg, *, entry=ENTRY, phase=2, export="run_constructor", include_helpers=True, end=END, next_phase=None):
+def lift(old, image, cfg, *, entry=ENTRY, phase=2, export="run_constructor", include_helpers=True, end=END, next_phase=None, end_thumb=False):
  if next_phase is None:next_phase=3 if include_helpers else 6
  ins={i[0]:i for i in cfg['instructions']}; edges={int(k):v for k,v in cfg['edges'].items()}
  leaders={entry,end}
@@ -145,7 +153,7 @@ def lift(old, image, cfg, *, entry=ENTRY, phase=2, export="run_constructor", inc
  for a in ascending:
   out.append(f'   ) ;; basic block {ids[a]}: {a:#010x}')
   if a==end:
-   out.extend(('    '+store(reg('pc'),c(end)), '    (call $flag_mask (i32.const 32) (i32.const 0))',f'    (global.set $phase (i32.const {next_phase}))', '    (return '+c(end)+')'));continue
+   out.extend(('    '+store(reg('pc'),c(end)), f'    (call $flag_mask (i32.const 32) (i32.const {32 if end_thumb else 0}))',f'    (global.set $phase (i32.const {next_phase}))', '    (return '+c(end)+')'));continue
   for i in blocks[a]:
    out.append(f'    ;; {i[0]:08x} {"Thumb" if i[1] else "ARM"}: {i[3]} {i[4]}')
    out.extend('    '+s for s in lower(*i,goto,indirect))

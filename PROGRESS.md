@@ -1,5 +1,75 @@
 # Progress log
 
+## Resume here — fresh Wasm arena startup differential passed
+
+**Checkpoint:** Continuation branch `wasm/allocator-startup-from-fresh`, based directly on imported `wasm/allocator-default-path` commit `fc732b675e4424cd467cc2ef59cc720605bce8bf`. Confirm the exact current revision with `git rev-parse HEAD`.
+
+**Reproduce** with the pinned original `PES2011.s3e` (SHA-256 `fa565f26029eb91b61f86376bdcd6337835e0c4e8c849ab07ebb61a79823130e3`), `libpes2011.so` (SHA-256 `f1be49552dab203e6266d35aad4a9189be489d551ae9a79111b7262c57fc12e3`), and the dependencies pinned in `constructor/requirements-test.txt`:
+
+```bash
+export S3E=/path/to/PES2011.s3e LIBPES=/path/to/libpes2011.so
+printf '%s  %s\n' fa565f26029eb91b61f86376bdcd6337835e0c4e8c849ab07ebb61a79823130e3 "$S3E" f1be49552dab203e6266d35aad4a9189be489d551ae9a79111b7262c57fc12e3 "$LIBPES" | sha256sum -c -
+python3 -m pip install -r constructor/requirements-test.txt
+python3 constructor/arena_startup_diff.py "$S3E" "$LIBPES"
+```
+
+**Verified:** The runnable test traces the unseeded ARM initializer and both startup allocations for reference, then starts an independent, fresh Wasm instance. Wasm receives the pinned image/library and boundary stack/CPU setup; host callbacks provide/protect the `valloc` backing pages. It neither loads an ARM snapshot nor seeds allocator metadata. At initializer return and after each allocation it compares the arena root, return value and 3,182,616 bytes of readable library/arena state against ARM. The arena root is `0x0a001000`; `malloc(0xa00)` returns `0x0a0013a0` and `malloc(0x10)` returns `0x0a001da8`. The same Wasm instance stops before executing `s3eReallocBase` (`0x4a000054`). Detailed output was recorded in `fresh-arena-test.log`.
+
+**Regression status:** The existing documented shell regression gate passed, with the pinned packages provided from `requirements-test.txt` rather than rerunning its package-install line. The existing isolated `python3 constructor/default_malloc_diff.py "$S3E" "$LIBPES"` test passed and remains unchanged as a regression. The gate covered build/checksums, prior startup/constructor, seeded allocator and instruction checks, Node smoke/heap, ARM allocator reference, and all three ARM startup-trace modes. `run-pes-gate.sh` is absent from this checkout and was not run. No browser/gameplay claim.
+
+**One next action:** Trace and implement `s3eReallocBase` from the verified `0x4a000054` boundary, then add its differential separately without moving this test past its current stop.
+
+## 2026-12-18: native arena reference verified, Wasm integration incomplete
+
+**Checkpoint:** `wasm/arena-startup`, the commit containing this block (`git rev-parse HEAD`); verified parent `1195c21cfba8cfc8d772381a45a372770a488c12` (`wasm/static-discovery`). The default prototype and seeded allocator regression are unchanged. This is an ARM reference checkpoint, not an integrated Wasm milestone.
+
+**One next action:** Lift and differential-test the observed default allocator path starting at Thumb `0x0102224c` (the uncovered target of `0x01041024`), using allocator state produced by the ARM initializer as an *isolated test input*. Keep that test distinct from fresh Wasm startup; the actual initializer must subsequently produce the state in the same Wasm instance. Do not redirect startup to the already lifted alternate/seeded case.
+
+**What the trace proves**
+
+- The old `arm_instance()` calls `seed_arena()` before the game runs; it writes the alternate arena pointer at `0x01075b98` and four arena words in the synthetic heap. `boot()` fakes the return from `s3eMemorySetUserMemMgr` (`0x4a000050`). The new trace uses the same loader with `seeded=False`, executes the registration leaf (`0x01040d6c`), and checks the callback words. Registration alone leaves the arena empty: `malloc(0xa00)` takes the null-arena branch at `0x01041040` and stops at an unresolved error-path `__aeabi_ldivmod` call.
+- The native memory-init BL at ELF virtual offset `0x34272` enters `0x40db4`, the `MemSize%d`/`MemFlags%d` lead. The ARM harness maps this ELF at `0x01000000`; instruction PCs are canonical even addresses, and the Thumb entry passed to Unicorn is `0x01040db5`. This begins at an observed native call site and stops on its return before running the S3E entry. It does **not** emulate a full Android/JNI boot or prove the complete Android import resolver. The game malloc import uses the pinned harness's direct binding.
+- Without host input, the first unresolved call is `valloc(0x305000)` at `0x0100a414` (LR `0x01041731`). The full reference run uses the native defaults (no injected configuration), deterministic zero-filled mapped backing, real Unicorn page protection for guard pages, separate libc scratch allocation/free, and the observed ARM EABI decimal arithmetic. It never writes arena metadata from the harness. The guest store at `0x010407de` publishes the primary root `0x0a001000` in `0x01075b94`; the alternate slot stays zero. Native init also provisions a secondary region; both game allocations use heap index 0 and the same primary allocator state.
+- Observed sequence after initialization: real callback registration; `malloc(0xa00)` → `0x0a0013a0`; `malloc(0x10)` → `0x0a001da8`; stop before `s3eReallocBase` (`0x4a000054`). The test checks call order, the returned guest pointers, primary root, selected index and chunk headers; it prints the heap-prefix digest after initialization and each allocation.
+- **First missing edge in the existing Wasm allocator:** the true initialized state takes the BL at `0x01041024` to `0x0102224c`. The current allocator config omits that target and the generated lift traps on unlifted control flow. The initializer is also not lifted or wired up. The new test proves the ARM behavior and checks the missing edge in the current configuration; it does not claim a Wasm runtime comparison. Realloc wasn't executed or implemented.
+
+**Reproduce from the repository root.** Use only local copies of `PES2011_decoded/assets/PES2011.s3e` and `PES2011_decoded/lib/armeabi/libpes2011.so` from [PES-2011-decompile](https://github.com/iAyenaye/PES-2011-decompile/tree/2e4d5c2851d799e3cf3e3c09ee7d8aae0bf85851). Set `S3E` and `LIBPES` to absolute paths to those files. Use Python (with the versions in `constructor/requirements-test.txt`), Node, and `sha256sum`. Keep build outputs under the temporary directory; the allocator build embeds original library bytes.
+
+```sh
+set -e
+: "${S3E:?set absolute path to PES2011.s3e}" "${LIBPES:?set absolute path to libpes2011.so}"
+python3 -m pip install -r constructor/requirements-test.txt
+printf '%s  %s\n' fa565f26029eb91b61f86376bdcd6337835e0c4e8c849ab07ebb61a79823130e "$S3E" \
+  f1be49552dab203e6266d35aad4a9189be489d551ae9a79111b7262c57fc12e3 "$LIBPES" | sha256sum -c -
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+python3 constructor/build.py "$S3E" --out "$work/startup"
+(cd prototype && sha256sum -c SHA256SUMS.txt)
+(cd "$work/startup" && sha256sum -c SHA256SUMS.txt)
+for f in pes2011-startup.wasm pes2011-startup.wat SHA256SUMS.txt; do
+  cmp "prototype/$f" "$work/startup/$f"
+done
+python3 constructor/real_malloc.py "$LIBPES" "$work/startup/pes2011-startup.wat" "$work/allocator"
+(cd "$work/allocator" && sha256sum -c SHA256SUMS.txt)
+python3 constructor/constructor_check.py "$work/startup/pes2011-startup.wasm" "$S3E"
+python3 tests/differential.py "$S3E"  # runs tests/compare.mjs in Node
+python3 constructor/check_first_malloc.py "$S3E" "$LIBPES" "$work/startup/pes2011-startup.wat"
+python3 constructor/check_first_malloc.py "$S3E" "$LIBPES" "$work/startup/pes2011-startup.wat" --continuation
+python3 constructor/check_real_malloc.py "$S3E" "$LIBPES" "$work/allocator/allocator.wasm"
+python3 constructor/instruction_check.py "$S3E" --cfg constructor/constructor_cfg.json
+python3 constructor/instruction_check.py "$S3E" --cfg constructor/post_malloc_cfg.json
+python3 constructor/instruction_check.py "$S3E" --runtime "$LIBPES" --cfg "$work/allocator/allocator_cfg.json"
+python3 constructor/smoke.py
+node tests/smoke.mjs
+node tests/heap.mjs
+python3 tests/airplay_allocator_reference.py "$S3E" "$LIBPES"
+for mode in first-import without-init full; do
+  python3 constructor/trace_arena_startup.py "$S3E" "$LIBPES" "$mode"
+done
+```
+
+**Gate results:** Passed at the pinned baseline and this checkpoint: fixture and build checksums, byte-identical prototype rebuild, both 128-case startup differential suites, both first-malloc modes, ten seeded real-malloc comparisons, instruction check for all three configs, Node tests (including the differential driver), and the constructor/seeded ARM smoke checks. Passed at this checkpoint: all three modes of the new unseeded ARM trace. Failed: none in the gate. Not run: fresh-instance integrated ARM-vs-Wasm startup (not implemented); no rendered-frame, browser interaction, or gameplay check.
+
 ## 2026-12-18: startup prototype
 **Done**
 - Translated the first 20 ARM/Thumb startup instructions of `PES2011.s3e` (entry `0x4a1d2a20`) to WebAssembly, with no JavaScript game logic.

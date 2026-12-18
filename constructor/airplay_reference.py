@@ -33,7 +33,7 @@ def seed_arena(uc):
     uc.mem_write(LIB+LIB_GLOBALS+0x14,words(ARENA))
     uc.mem_write(ARENA,words(ARENA_START,HEAP+HEAP_SPAN-ARENA_START,ARENA_START,0))
 
-def arm_instance(image, runtime):
+def arm_instance(image, runtime, *, seeded=True):
     uc=Uc(UC_ARCH_ARM,UC_MODE_ARM)
     for address,span,data in [(BASE,0x230000,image),(LIB,LIB_SPAN,runtime),(STACK,0x20000,b''),(HEAP,HEAP_SPAN,b'')]:
         uc.mem_map(address,span,UC_PROT_ALL)
@@ -41,7 +41,8 @@ def arm_instance(image, runtime):
             uc.mem_write(address,data)
     uc.reg_write(UC_ARM_REG_C1_C0_2,0xf00000)
     uc.reg_write(UC_ARM_REG_FPEXC,0x40000000)
-    seed_arena(uc)
+    if seeded:
+        seed_arena(uc)
     return uc
 
 def boot(uc):
