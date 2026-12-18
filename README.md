@@ -39,6 +39,3 @@ The differential runner uses deterministic seed 2011 for 128 cases (five boundar
 Translate the constructor path from `0x4a1d28f0` and implement heap behavior. The ARM reference reaches `s3eMallocBase` (`0x4a00004c`) after 1,485 dynamic instructions from the constructor checkpoint; the Wasm build still does not execute that constructor path or call the heap shim. Graphics, audio, input, and file APIs are still unported. See [PROGRESS.md](PROGRESS.md).
 
 Unofficial fan and research project, not affiliated with or endorsed by Konami or the PES rights holders. Game code and assets remain the property of their owners; this project does not grant any license to them.
-
-## Browser boot test (new approach)
-Besides the hand-translated startup in `prototype/`, `BOOT-TEST.md` describes a second approach: a browser page that runs the **original game engine** by emulating its ARM code (Unicorn.js, itself running as WebAssembly). It starts the engine and reads `package.dz`, then stops at an unimplemented Airplay call. Still not playable. You must supply your own copy of the game files; none are included.
