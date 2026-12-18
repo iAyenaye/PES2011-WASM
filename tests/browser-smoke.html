@@ -1,0 +1,15 @@
+<!doctype html><meta charset="utf-8"><title>Wasm startup smoke test (not a game)</title>
+<p id="result">Loading…</p><p>This only tests the startup prototype; it is not a playable game.</p>
+<script type="module">
+const result=document.querySelector('#result');
+try {
+ const r=await fetch('../prototype/pes2011-startup.wasm'); if(!r.ok) throw Error(`fetch HTTP ${r.status}`);
+ const bytes=await r.arrayBuffer(); if(!WebAssembly.validate(bytes)) throw Error('invalid Wasm');
+ const m=await WebAssembly.compile(bytes); if(WebAssembly.Module.imports(m).length) throw Error('unexpected Wasm imports');
+ const {instance}=await WebAssembly.instantiate(m,{}),e=instance.exports;
+ const d=new DataView(e.memory.buffer),s=e.state_offset.value;
+ d.setUint32(s+0x34,e.initial_sp.value,true); d.setUint32(s+0x38,0x4a000000,true); d.setUint32(s+0x40,0x300001d3,true);
+ const pc=e.start()>>>0; if(pc!==(e.boundary_pc.value>>>0)) throw Error(`unexpected PC 0x${pc.toString(16)}`);
+ result.textContent=`PASS: Wasm startup stops at 0x${pc.toString(16)}. Not playable.`; document.documentElement.dataset.test='pass';
+} catch(x) { result.textContent=`FAIL: ${x.stack||x}`; document.documentElement.dataset.test='fail'; }
+</script>

@@ -39,3 +39,59 @@ New analysis inspected only `PES2011_decoded/assets/PES2011.s3e` from source rev
 - Added `run_constructor()` from `0x4a1d28f0` to the first `s3eMallocBase` call at `0x4a00004c`. The compiled slice covers 247 distinct instructions and 1,447 dynamic instructions on the tested path (1,485 when counted from the beginning of `resume()`). No runtime ARM decoder or imports.
 - Fixed the upstream overlap of the third registered callback word and the heap cursor: heap metadata has moved to `0x250058` / `0x25005c`. Callback ABI unchanged.
 - Verified 128/128 cases via Wasmtime with an offline Unicorn reference. The call is reached, not implemented. No menu, matches, or browser runtime yet. See `README-CONSTRUCTOR.md`.
+
+
+## 2026-12-18: continuation attempt and handoff
+
+**Verified**
+- Rebuilt the checked-in Wasm from its pinned WAT/config and matching local S3E fixture; rebuilt and checked-in Wasm SHA-256 matched (`69ee7a11cb2a887623481c500b9982dab2743bdcb02f0300526a80edf9541dcb`).
+- `constructor/constructor_check.py`: 128/128 cases passed at all three translated checkpoints (CPU/VFP, stack/image writes, and standalone heap smoke).
+- `tests/differential.py`: 128/128 reference comparisons passed at both earlier startup checkpoints.
+- Node smoke and heap tests passed; the module has zero imports.
+- The existing Chromium browser harness is included for local HTTP use; the sandbox could not bind a local HTTP listener, so no Chromium HTTP smoke result is claimed.
+
+**Continuation work and limits**
+- Added a browser startup smoke harness and clarified the README. No Wasm binary or WAT instruction changes were made in this continuation; the checksum stays unchanged.
+- Static inspection of the stripped ARM library found allocator paths and an OS_DIRECT path to imported `malloc`, but no valid reproducible Airplay/ELF runtime setup was established. These are disassembly observations only, not measured runtime behavior or an implemented allocator.
+- No real `s3eMallocBase` integration, further game translation, service port, or playable browser host was completed.
+
+**Status**: Wasm stops at `s3eMallocBase` (`0x4a00004c`). This ZIP is not playable. See `AIRPLAY-NEXT-STEPS.md` for blockers and inputs needed.
+
+
+## 2026-12-18: continuation attempt — verified stopping point
+
+**Status: not playable.** No additional game instructions were added to the checked-in Wasm in this continuation. The Wasm/WAT still stop at `s3eMallocBase` (`0x4a00004c`) before the first allocation completes; there is no game loop, menu, graphics, audio, controls, saves, or functional browser host.
+
+### Verified in this continuation
+- Rebuilt the existing Wasm from the pinned WAT/config and matching local `PES2011.s3e` using `constructor/build.py`.
+- `constructor/constructor_check.py`: **128/128** cases passed at the three existing checkpoints; CPU/VFP, stack and image writes agreed, and the existing standalone heap smoke passed. This validates only the translated slice and standalone heap helper.
+- `tests/differential.py`: **128/128** ARM-reference comparisons passed at the two earlier translated startup checkpoints. The continuation from the constructor entry to the allocator boundary is not translated Wasm.
+- `constructor/smoke.py`, `node tests/smoke.mjs`, and `node tests/heap.mjs` passed. The module has zero Wasm imports.
+- Chromium headless loaded an inline copy of the current Wasm, instantiated it with zero imports, and reached the same startup/constructor checkpoints. This was a startup smoke test only—not gameplay, rendering, audio, or controls.
+- Added `tests/airplay_allocator_reference.py` with the supplied `constructor/airplay_reference.py` fixture. With matching local binaries, offline Unicorn observed `malloc(0xa00) -> 0x09001008`; the probe also prints several subsequent allocation observations. These are **not** a Wasm comparison or proof of complete malloc/free/realloc behavior.
+- An expanded ARM-only trace through known service hooks reached unsupported import slot `0x240` (`s3eDebugAssertShow`): 126,505 dynamic instruction executions, 15,609 static instruction candidates, and 160 hooked service calls. Trace counts are not translated Wasm execution.
+
+### Verification commands
+Use matching local game/runtime binaries; copyrighted binaries are not included in this ZIP:
+
+```sh
+python3 -m pip install -r constructor/requirements-test.txt
+python3 constructor/build.py /path/to/PES2011.s3e
+python3 constructor/constructor_check.py prototype/pes2011-startup.wasm /path/to/PES2011.s3e
+python3 tests/differential.py /path/to/PES2011.s3e
+python3 constructor/smoke.py
+node tests/smoke.mjs
+node tests/heap.mjs
+python3 tests/airplay_allocator_reference.py /path/to/PES2011.s3e /path/to/libpes2011.so
+(cd prototype && sha256sum -c SHA256SUMS.txt)
+```
+
+The existing `tests/browser-smoke.html` is a fetch/start diagnostic only. Serve over HTTP as described in `README.md`; this continuation's headless Chromium check used inline Wasm and does not establish a playable browser build.
+
+### What blocks completion
+- No validated Wasm implementation of the Airplay allocator ABI is wired into the constructor; standalone heap tests do not prove Airplay equivalence.
+- Remaining constructor/game code and Airplay imports are not implemented. Graphics, audio, files, input, timing, and saves are not ported.
+- There is no playable browser shell or end-to-end gameplay test. Original binaries/assets are not redistributed in this ZIP.
+- GitHub access was unavailable in this session, so no remote repository files were changed.
+
+See `AIRPLAY-NEXT-STEPS.md` for required inputs and next work. This ZIP is a research handoff, not a completed or playable game.
