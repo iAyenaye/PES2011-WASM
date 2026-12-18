@@ -95,3 +95,32 @@ The existing `tests/browser-smoke.html` is a fetch/start diagnostic only. Serve 
 - GitHub access was unavailable in this session, so no remote repository files were changed.
 
 See `AIRPLAY-NEXT-STEPS.md` for required inputs and next work. This ZIP is a research handoff, not a completed or playable game.
+
+
+## 2026-12-18: per-instruction differential test; fixed a latent `lsls` carry bug
+
+Inputs: `PES2011_decoded/assets/PES2011.s3e` and `lib/armeabi/libpes2011.so` from `iAyenaye/PES-2011-decompile` @ `2e4d5c2` (hashes pinned by the existing loaders). Built on top of `origin/main` @ `2614333` (the first/second-malloc checkpoints from the previous continuation are untouched).
+
+**Found and fixed**
+- The checkpoint tests (128 cases) vary the stack pointer and scratch registers, but the constructor recomputes almost every value from constants, so data-dependent behavior was effectively tested at one data point. A new per-instruction test found a real miscompile: flag-setting `lsls #1` computed carry from bit 30 instead of bit 31. It was wrong in ~2/3 of random states (e.g. `lsls r5, r5, #1` at `0x4a12b25c`). The traced path never consumes that carry, so the checkpoints could not see it. Carry is now computed for any immediate `lsl/lsr/asr` shift.
+- Rebuilt `prototype/` accordingly. The only generated-code changes are that carry expression and a new `$ld8` helper (unused by the current slices); checksums updated.
+
+**Added**
+- `constructor/instruction_check.py`: lowers every non-branch instruction of a slice on its own, runs it from randomized register/NZCV/VFP/stack states under wasmtime, and compares registers, NZCV, FPSCR (VFP ops), all 32 S registers and the whole stack against one real instruction executed in Unicorn. It also generates every immediate flag-setting `lsls/lsrs/asrs` amount in Thumb and ARM encodings.
+- Lifter: `lower()`/`control()` hoisted to module level (no output change; verified byte-identical before any semantic edit). New lowering: `ldrb`, conditions `hi/ls/gt`, `lsrs/asrs`, flag-setting `ands/orrs/bics` (16-bit Thumb register forms only). Forms whose flag semantics are not lowered (ARM-mode flag-setting logicals, shifter-carry `movs`, writeback/post-indexed addressing, flag-setting register shifts) now assert at lift time instead of producing silently wrong code. The other continuation's `strb` lowering is unchanged.
+
+**Verified** (all with the real binaries)
+- `instruction_check.py` on `constructor_cfg.json`: 367 distinct instruction forms, 25,152 randomized executions, 0 failures, 0 unsupported. On `post_malloc_cfg.json`: 213 forms, 13,696 executions, 0 failures. Mutation check: with the old carry line restored, the test fails on `lsls r5, r5, #1`.
+- After the rebuild: `constructor_check.py` 128/128, `tests/differential.py` 128/128, `node tests/smoke.mjs`, `node tests/heap.mjs`, `constructor/smoke.py`, `tests/airplay_allocator_reference.py`, and the previous continuation's `check_first_malloc.py` (first malloc and `--continuation`) all pass.
+
+**Not covered / unverified**
+- Branches, calls and returns are not covered by the per-instruction test (46 + 8 control-flow instructions). Instructions that live in `libpes2011.so` are not covered either, because the Wasm memory map does not map the library yet.
+- VFP operations are tested with finite values and default rounding only; NaN/denormal/rounding-mode behavior is not claimed.
+- Nothing new is translated: the Wasm still stops at the same boundaries and is not playable.
+
+```sh
+python3 constructor/instruction_check.py /path/PES2011.s3e                      # constructor slice
+python3 constructor/instruction_check.py /path/PES2011.s3e --cfg constructor/post_malloc_cfg.json
+```
+
+**Next:** map `libpes2011.so` into the Wasm memory model so the real allocator body (71 instructions in `0x1040fe8..0x1041082`) can be lifted and covered by this test, then continue past `s3eReallocBase` (`0x4a000054`, reached after two `malloc` calls in the ARM reference trace with only `malloc` hooked).

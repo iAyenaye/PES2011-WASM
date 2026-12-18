@@ -277,6 +277,7 @@
    (i32.or (i32.shl (i32.ge_u (local.get $a) (local.get $b)) (i32.const 29))
     (i32.and (i32.shr_u (i32.and (i32.xor (local.get $a) (local.get $b)) (i32.xor (local.get $a) (local.get $r))) (i32.const 3)) (i32.const 0x10000000)))))
   (local.get $r))
+ (func $ld8 (param $a i32) (result i32) (i32.load8_u (call $map (local.get $a))))
  (func $shift_lsl (param $x i32) (param $n i32) (result i32)
   (local.set $n (i32.and (local.get $n) (i32.const 255)))
   (select (i32.shl (local.get $x) (local.get $n)) (i32.const 0) (i32.lt_u (local.get $n) (i32.const 32))))
@@ -579,7 +580,7 @@
     (local.set $block (i32.const 0xe)) (br $dispatch)
    ) ;; basic block 14: 0x4a12b25c
     ;; 4a12b25c ARM: lsls r5, r5, #1
-    (call $flag_mask (i32.const 0x20000000) (i32.and (i32.shr_u (i32.load (i32.const 0x250014)) (i32.const 0x1)) (i32.const 0x20000000)))
+    (call $flag_mask (i32.const 0x20000000) (i32.shl (i32.and (i32.shr_u (i32.load (i32.const 0x250014)) (i32.const 0x1f)) (i32.const 0x1)) (i32.const 0x1d)))
     (i32.store (i32.const 0x250014) (call $shift_lsl (i32.load (i32.const 0x250014)) (i32.const 0x1)))
     (call $nz (i32.load (i32.const 0x250014)))
     ;; 4a12b260 ARM: asr r8, r3, r4
